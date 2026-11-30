@@ -1,7 +1,5 @@
-// src/features/orders/presentation/DailyDeliveredOrdersView.tsx
-
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -11,10 +9,17 @@ import {
   Text,
   View,
 } from 'react-native';
+import { BranchSelectorDropdown } from '../../../shared/components/BranchSelectorDropdown';
 import { colors } from '../../../shared/theme/colors';
+import { useAuth } from '../../auth/presentation/context/AuthContext';
+import {
+  BranchOption,
+  getBranchesForCashRegister,
+} from '../../cash-register/infrastructure/datasources/cash-register-api.datasource';
 import { Order } from '../../orders/domain/entities';
 import { getOrders } from '../../orders/infrastructure/datasources/orders-api.datasource';
 import { styles } from './DailyDeliveredOrdersView.styles';
+import { useOrderNotifications } from './hooks/useOrderNotifications';
 
 const isSameLocalDay = (isoDate?: string): boolean => {
   if (!isoDate) return false;
@@ -30,22 +35,49 @@ const isSameLocalDay = (isoDate?: string): boolean => {
 };
 
 export function DailyDeliveredOrdersView() {
+  const { user, openExpirationPrompt } = useAuth();
+  const isAdminGeneral = user?.role === 'ADMIN_GENERAL';
+
   const [loading, setLoading] = useState<boolean>(true);
   const [deliveredOrders, setDeliveredOrders] = useState<Order[]>([]);
+  const [branches, setBranches] = useState<BranchOption[]>([]);
+  const [selectedBranchId, setSelectedBranchId] = useState<number | undefined>(
+    undefined,
+  );
 
-  // Estado para el Modal de detalles de la orden
   const [modalVisible, setModalVisible] = useState<boolean>(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
 
-  // Cargar órdenes reales desde el backend y filtrar las del día con estado ENTREGADO
-  const loadDailyDeliveredOrders = async () => {
+  useEffect(() => {
+    if (!isAdminGeneral) return;
+    let mounted = true;
+    (async () => {
+      try {
+        const list = await getBranchesForCashRegister(openExpirationPrompt);
+        if (mounted) setBranches(list);
+      } catch (error) {
+        console.error('Error al cargar sucursales:', error);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [isAdminGeneral, openExpirationPrompt]);
+
+  const loadDailyDeliveredOrders = useCallback(async () => {
     try {
       setLoading(true);
-      const allOrders = await getOrders();
+      const allOrders = await getOrders(openExpirationPrompt);
 
-      const filtered = allOrders.filter(
-        (order) => order.status === 'ENTREGADO' && isSameLocalDay(order.createdAt),
-      );
+      const filtered = allOrders.filter((order) => {
+        const matchesDayAndStatus =
+          order.status === 'ENTREGADO' && isSameLocalDay(order.createdAt);
+        const matchesBranch =
+          !isAdminGeneral ||
+          selectedBranchId === undefined ||
+          order.branchId === selectedBranchId;
+        return matchesDayAndStatus && matchesBranch;
+      });
 
       setDeliveredOrders(filtered);
     } catch (error) {
@@ -53,16 +85,28 @@ export function DailyDeliveredOrdersView() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [openExpirationPrompt, isAdminGeneral, selectedBranchId]);
 
-  // useFocusEffect para recargar la información cada vez que entres a la pantalla
+  useOrderNotifications({
+    onNewOrder: (payload) => {
+      if (
+        !isAdminGeneral &&
+        payload.branchId &&
+        user?.branchId &&
+        payload.branchId !== user.branchId
+      ) {
+        return;
+      }
+      void loadDailyDeliveredOrders();
+    },
+  });
+
   useFocusEffect(
     useCallback(() => {
-      loadDailyDeliveredOrders();
-    }, []),
+      void loadDailyDeliveredOrders();
+    }, [loadDailyDeliveredOrders]),
   );
 
-  // Abrir modal de detalles
   const handleOpenDetails = (order: Order) => {
     setSelectedOrder(order);
     setModalVisible(true);
@@ -71,14 +115,10 @@ export function DailyDeliveredOrdersView() {
   const getOrderTypeLabel = (order: Order) =>
     order.type === 'DOMICILIO' ? 'A Domicilio' : 'En Local';
 
-  // Renderizar tarjeta de orden entregada
   const renderItem = ({ item }: { item: Order }) => (
     <Pressable
       onPress={() => handleOpenDetails(item)}
-      style={({ pressed }) => [
-        styles.card,
-        pressed && styles.cardPressed,
-      ]}
+      style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
     >
       <View style={styles.cardTopBar} />
 
@@ -96,7 +136,9 @@ export function DailyDeliveredOrdersView() {
         </View>
 
         <Text style={styles.cardSubtitle}>
-          {item.branch ? `Sucursal: ${item.branch.name}` : 'Sucursal no especificada'}
+          {item.branch
+            ? `Sucursal: ${item.branch.name}`
+            : 'Sucursal no especificada'}
           {item.customerName ? ` • ${item.customerName}` : ''}
         </Text>
 
@@ -152,6 +194,17 @@ export function DailyDeliveredOrdersView() {
         </Text>
       </View>
 
+      {isAdminGeneral && (
+        <BranchSelectorDropdown
+          label="Sucursal"
+          branches={branches}
+          selectedBranchId={selectedBranchId}
+          onSelectBranch={(id) => setSelectedBranchId(id)}
+          includeAllOption={true}
+          allOptionLabel="Todas las sucursales"
+        />
+      )}
+
       <View style={styles.infoBox}>
         <Text style={styles.infoText}>Entregas registradas hoy</Text>
         <View style={styles.countPill}>
@@ -159,7 +212,6 @@ export function DailyDeliveredOrdersView() {
         </View>
       </View>
 
-      {/* Listado de Órdenes Entregadas */}
       {deliveredOrders.length === 0 ? (
         <View style={styles.emptyContainer}>
           <View style={styles.emptyCard}>
@@ -178,7 +230,6 @@ export function DailyDeliveredOrdersView() {
         />
       )}
 
-      {/* Modal para ver Detalles de la Orden */}
       <Modal visible={modalVisible} animationType="fade" transparent={true}>
         <Pressable
           style={styles.modalOverlay}
@@ -206,7 +257,8 @@ export function DailyDeliveredOrdersView() {
                         Cliente: {selectedOrder.customerName}
                       </Text>
                     ) : null}
-                    {selectedOrder.type === 'DOMICILIO' && selectedOrder.address ? (
+                    {selectedOrder.type === 'DOMICILIO' &&
+                    selectedOrder.address ? (
                       <Text style={styles.modalSubInfo}>
                         Dirección: {selectedOrder.address}
                       </Text>

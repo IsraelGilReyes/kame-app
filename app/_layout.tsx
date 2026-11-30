@@ -15,6 +15,8 @@ export default function RootLayout() {
       <Stack.Screen name="cash-register" />
       <Stack.Screen name="orders" />
       <Stack.Screen name="products" />
+      <Stack.Screen name="users" />
+
     </Stack>
     </AuthProvider>
   );

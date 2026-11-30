@@ -1,4 +1,4 @@
-// src/features/orders/infrastructure/datasources/orders-api.datasource.tsx
+//src\features\orders\infrastructure\datasources\orders-api.datasource.tsx
 
 import { apiUrl } from '@/shared/config/api';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -11,7 +11,7 @@ export interface CreateOrderItemPayload {
 }
 
 export interface CreateOrderPayload {
-  branchId: number;
+  branchId?: number;
   type?: OrderType;
   customerName?: string;
   address?: string;
@@ -31,34 +31,65 @@ const getAuthHeaders = async () => {
   };
 };
 
+const handleOrdersError = (
+  error: any,
+  fallbackMessage: string,
+  onUnauthorized?: () => void,
+): never => {
+  if (error?.response?.status === 401) {
+    onUnauthorized?.();
+  }
+  const backendMsg = error?.response?.data?.message;
+  const message = Array.isArray(backendMsg) ? backendMsg[0] : backendMsg;
+  throw new Error(message || fallbackMessage);
+};
+
 // 1. Obtener todas las órdenes
-export const getOrders = async (): Promise<Order[]> => {
+export const getOrders = async (
+  onUnauthorized?: () => void,
+): Promise<Order[]> => {
   try {
     const headers = await getAuthHeaders();
     const response = await axios.get<Order[]>(apiUrl('/orders'), headers);
     return response.data;
   } catch (error: any) {
-    throw new Error(error.response?.data?.message || 'Error al obtener órdenes');
+    return handleOrdersError(
+      error,
+      'Error al obtener órdenes',
+      onUnauthorized,
+    );
   }
 };
 
 // 2. Obtener una orden específica por su ID
-export const getOrderById = async (id: number): Promise<Order> => {
+export const getOrderById = async (
+  id: number,
+  onUnauthorized?: () => void,
+): Promise<Order> => {
   try {
     const headers = await getAuthHeaders();
     const response = await axios.get<Order>(apiUrl(`/orders/${id}`), headers);
     return response.data;
   } catch (error: any) {
-    throw new Error(error.response?.data?.message || 'Error al obtener la orden');
+    return handleOrdersError(
+      error,
+      'Error al obtener la orden',
+      onUnauthorized,
+    );
   }
 };
 
 // 3. Crear una nueva orden (LOCAL o DOMICILIO)
-export const createOrder = async (orderData: CreateOrderPayload): Promise<Order> => {
+export const createOrder = async (
+  orderData: CreateOrderPayload,
+  onUnauthorized?: () => void,
+): Promise<Order> => {
   try {
     const headers = await getAuthHeaders();
     const payload: CreateOrderPayload = {
-      ...orderData,
+      ...(typeof orderData.branchId === 'number'
+        ? { branchId: orderData.branchId }
+        : {}),
       type: orderData.type ?? 'LOCAL',
       customerName:
         orderData.type === 'DOMICILIO'
@@ -68,12 +99,17 @@ export const createOrder = async (orderData: CreateOrderPayload): Promise<Order>
         orderData.type === 'DOMICILIO'
           ? orderData.address?.trim()
           : undefined,
+      items: orderData.items,
     };
 
-    const response = await axios.post<Order>(apiUrl('/orders'), payload, headers);
+    const response = await axios.post<Order>(
+      apiUrl('/orders'),
+      payload,
+      headers,
+    );
     return response.data;
   } catch (error: any) {
-    throw new Error(error.response?.data?.message || 'Error al crear orden');
+    return handleOrdersError(error, 'Error al crear orden', onUnauthorized);
   }
 };
 
@@ -81,6 +117,7 @@ export const createOrder = async (orderData: CreateOrderPayload): Promise<Order>
 export const updateOrderStatus = async (
   id: number,
   statusData: UpdateOrderStatusPayload,
+  onUnauthorized?: () => void,
 ): Promise<Order> => {
   try {
     const headers = await getAuthHeaders();
@@ -91,8 +128,10 @@ export const updateOrderStatus = async (
     );
     return response.data;
   } catch (error: any) {
-    throw new Error(
-      error.response?.data?.message || 'Error al actualizar el estado de la orden',
+    return handleOrdersError(
+      error,
+      'Error al actualizar el estado de la orden',
+      onUnauthorized,
     );
   }
 };

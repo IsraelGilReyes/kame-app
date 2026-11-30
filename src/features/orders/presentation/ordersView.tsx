@@ -1,7 +1,5 @@
-// src/features/orders/presentation/ordersView.tsx
-
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -13,13 +11,19 @@ import {
   Text,
   View,
 } from 'react-native';
+import { BranchSelectorDropdown } from '../../../shared/components/BranchSelectorDropdown';
 import { colors } from '../../../shared/theme/colors';
 import { useAuth } from '../../auth/presentation/context/AuthContext';
+import {
+  BranchOption,
+  getBranchesForCashRegister,
+} from '../../cash-register/infrastructure/datasources/cash-register-api.datasource';
 import { Order, OrderStatus } from '../domain/entities';
 import {
   getOrders,
   updateOrderStatus,
 } from '../infrastructure/datasources/orders-api.datasource';
+import { useOrderNotifications } from './hooks/useOrderNotifications';
 import { styles } from './ordersView.styles';
 
 type StatusFilter = 'TODAS' | OrderStatus;
@@ -34,22 +38,40 @@ const ALL_STATUSES: OrderStatus[] = [
 
 const STATUS_FILTERS: StatusFilter[] = ['TODAS', ...ALL_STATUSES];
 
+const STATUS_COLORS: Record<OrderStatus, string> = {
+  PENDIENTE: colors.accent,
+  PREPARACION: colors.secondary,
+  ENVIADO: colors.primary,
+  ENTREGADO: colors.success,
+  CANCELADO: colors.danger,
+};
+
 export function OrdersView() {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [branches, setBranches] = useState<BranchOption[]>([]);
+  const [selectedBranchId, setSelectedBranchId] = useState<number | undefined>(
+    undefined,
+  );
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [selectedFilter, setSelectedFilter] = useState<StatusFilter>('TODAS');
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, openExpirationPrompt } = useAuth();
 
-  // Estados para el Modal de Detalles
   const [modalVisible, setModalVisible] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [updating, setUpdating] = useState(false);
 
   const userRole = user?.role || '';
-  const canCreateOrder = ['ADMIN_GENERAL', 'GERENTE', 'CAJERO'].includes(userRole);
-  const canViewDailyDelivered = ['ADMIN_GENERAL', 'GERENTE', 'CAJERO'].includes(userRole);
+  const isAdminGeneral = userRole === 'ADMIN_GENERAL';
+  const canCreateOrder = ['ADMIN_GENERAL', 'GERENTE', 'CAJERO'].includes(
+    userRole,
+  );
+  const canViewDailyDelivered = [
+    'ADMIN_GENERAL',
+    'GERENTE',
+    'CAJERO',
+  ].includes(userRole);
 
   const getAllowedStatusesForRole = (): OrderStatus[] => {
     if (userRole === 'GERENTE' || userRole === 'ADMIN_GENERAL') {
@@ -58,104 +80,128 @@ export function OrdersView() {
     if (userRole === 'CAJERO' || userRole === 'REPARTIDOR') {
       return ['ENVIADO', 'ENTREGADO'];
     }
-    if (userRole === 'COCINA') {
-      return ['PREPARACION'];
-    }
     return [];
   };
 
   const allowedStatuses = getAllowedStatusesForRole();
 
-  const loadOrders = useCallback(async (isRefresh = false) => {
-    try {
-      if (isRefresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
+  useEffect(() => {
+    if (!isAdminGeneral) return;
+    let mounted = true;
+    (async () => {
+      try {
+        const list = await getBranchesForCashRegister(openExpirationPrompt);
+        if (mounted) setBranches(list);
+      } catch (error) {
+        console.error('Error al cargar sucursales:', error);
       }
-      const data = await getOrders();
-      setOrders(data);
-    } catch (error) {
-      console.error('Error al cargar órdenes:', error);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [isAdminGeneral, openExpirationPrompt]);
+
+  const loadOrders = useCallback(
+    async (isRefresh = false) => {
+      try {
+        if (isRefresh) {
+          setRefreshing(true);
+        } else {
+          setLoading(true);
+        }
+        const data = await getOrders(openExpirationPrompt);
+        setOrders(data);
+      } catch (error) {
+        console.error('Error al cargar órdenes:', error);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [openExpirationPrompt],
+  );
+
+  useOrderNotifications({
+    onNewOrder: (payload) => {
+      if (
+        !isAdminGeneral &&
+        payload.branchId &&
+        user?.branchId &&
+        payload.branchId !== user.branchId
+      ) {
+        return;
+      }
+      void loadOrders(false);
+    },
+  });
 
   useFocusEffect(
     useCallback(() => {
-      loadOrders(false);
+      void loadOrders(false);
     }, [loadOrders]),
   );
 
-  const countByStatus = useMemo(() => {
-    const counts: Record<string, number> = { TODAS: orders.length };
-    for (const status of ALL_STATUSES) {
-      counts[status] = orders.filter((o) => o.status === status).length;
+  const branchFilteredOrders = useMemo(() => {
+    if (!isAdminGeneral || selectedBranchId === undefined) {
+      return orders;
     }
-    return counts;
-  }, [orders]);
+    return orders.filter((order) => order.branchId === selectedBranchId);
+  }, [orders, isAdminGeneral, selectedBranchId]);
 
   const filteredOrders = useMemo(() => {
-    if (selectedFilter === 'TODAS') return orders;
-    return orders.filter((order) => order.status === selectedFilter);
-  }, [orders, selectedFilter]);
+    if (selectedFilter === 'TODAS') {
+      return branchFilteredOrders;
+    }
+    return branchFilteredOrders.filter(
+      (order) => order.status === selectedFilter,
+    );
+  }, [branchFilteredOrders, selectedFilter]);
 
-  const getStatusColor = (status: OrderStatus) => {
-    switch (status) {
-      case 'PENDIENTE':
-        return colors.warning;
-      case 'PREPARACION':
-        return colors.accent;
-      case 'ENVIADO':
-        return colors.secondary;
-      case 'ENTREGADO':
-        return colors.success;
-      case 'CANCELADO':
-        return colors.danger;
-      default:
-        return colors.muted;
+  const handleOpenDetails = (order: Order) => {
+    setSelectedOrder(order);
+    setModalVisible(true);
+  };
+
+  const handleChangeStatus = async (newStatus: OrderStatus) => {
+    if (!selectedOrder) return;
+    try {
+      setUpdating(true);
+      await updateOrderStatus(
+        selectedOrder.id,
+        { status: newStatus },
+        openExpirationPrompt,
+      );
+      setModalVisible(false);
+      setSelectedOrder(null);
+      await loadOrders(false);
+    } catch (error: any) {
+      Alert.alert(
+        'Error',
+        error.message || 'No se pudo actualizar el estado de la orden.',
+      );
+    } finally {
+      setUpdating(false);
     }
   };
 
   const getOrderTypeLabel = (order: Order) =>
     order.type === 'DOMICILIO' ? 'A Domicilio' : 'En Local';
 
-  // Manejar el cambio de estado de una orden
-  const handleStatusChange = async (newStatus: OrderStatus) => {
-    if (!selectedOrder) return;
-    try {
-      setUpdating(true);
-      await updateOrderStatus(selectedOrder.id, { status: newStatus });
-      Alert.alert('Éxito', `Orden #${selectedOrder.id} actualizada a ${newStatus}`);
-      setModalVisible(false);
-      loadOrders(false);
-    } catch (error: any) {
-      Alert.alert('Error', error.message || 'No se pudo actualizar el estado');
-    } finally {
-      setUpdating(false);
-    }
-  };
-
   return (
     <View style={styles.container}>
-      {/* Barra superior */}
       <View style={styles.topBar}>
         <View style={styles.badge}>
-          <Text style={styles.badgeText}>PEDIDOS Y FLUJO</Text>
+          <Text style={styles.badgeText}>OPERACIÓN</Text>
         </View>
       </View>
 
-      {/* Encabezado */}
       <View style={styles.header}>
-        <Text style={styles.title}>Órdenes y Pedidos</Text>
+        <Text style={styles.title}>Órdenes</Text>
         <Text style={styles.subtitle}>
-          Consulta el estado de las órdenes y actualiza su avance
+          Seguimiento en tiempo real de pedidos y entregas
         </Text>
       </View>
 
-      {/* Botón exclusivo para crear orden según el rol */}
       {canCreateOrder && (
         <Pressable
           onPress={() => router.push('/orders/CreateOrder' as any)}
@@ -167,11 +213,10 @@ export function OrdersView() {
           <View style={styles.createIconBox}>
             <Text style={styles.createIconText}>+</Text>
           </View>
-          <Text style={styles.createButtonText}>Crear Nueva Orden</Text>
+          <Text style={styles.createButtonText}>Nueva Orden</Text>
         </Pressable>
       )}
 
-      {/* Botón para ver las órdenes entregadas del día */}
       {canViewDailyDelivered && (
         <Pressable
           onPress={() => router.push('/orders/DailyDeliveredOrders' as any)}
@@ -180,49 +225,59 @@ export function OrdersView() {
             pressed && styles.dailyButtonPressed,
           ]}
         >
-          <Text style={styles.dailyButtonText}>Ver Órdenes Entregadas Hoy</Text>
+          <Text style={styles.dailyButtonText}>Entregas del Día</Text>
           <Text style={styles.dailyArrow}>→</Text>
         </Pressable>
       )}
 
-      {/* Chips de filtro rápido por estado */}
+      {isAdminGeneral && (
+        <BranchSelectorDropdown
+          label="Sucursal"
+          branches={branches}
+          selectedBranchId={selectedBranchId}
+          onSelectBranch={(id) => setSelectedBranchId(id)}
+          includeAllOption={true}
+          allOptionLabel="Todas las sucursales"
+        />
+      )}
+
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        style={styles.filtersScroll}
         contentContainerStyle={styles.filtersContainer}
+        style={styles.filtersScroll}
       >
-        {STATUS_FILTERS.map((filter) => {
-          const isActive = selectedFilter === filter;
-          const count = countByStatus[filter] ?? 0;
+        {STATUS_FILTERS.map((status) => {
+          const active = selectedFilter === status;
+          const count =
+            status === 'TODAS'
+              ? branchFilteredOrders.length
+              : branchFilteredOrders.filter((o) => o.status === status).length;
 
           return (
             <Pressable
-              key={filter}
-              onPress={() => setSelectedFilter(filter)}
-              style={[
-                styles.filterChip,
-                isActive && styles.filterChipActive,
-              ]}
+              key={status}
+              onPress={() => setSelectedFilter(status)}
+              style={[styles.filterChip, active && styles.filterChipActive]}
             >
               <Text
                 style={[
                   styles.filterChipText,
-                  isActive && styles.filterChipTextActive,
+                  active && styles.filterChipTextActive,
                 ]}
               >
-                {filter}
+                {status === 'TODAS' ? 'Todas' : status}
               </Text>
               <View
                 style={[
                   styles.filterCountBadge,
-                  isActive && styles.filterCountBadgeActive,
+                  active && styles.filterCountBadgeActive,
                 ]}
               >
                 <Text
                   style={[
                     styles.filterCountText,
-                    isActive && styles.filterCountTextActive,
+                    active && styles.filterCountTextActive,
                   ]}
                 >
                   {count}
@@ -244,29 +299,22 @@ export function OrdersView() {
           data={filteredOrders}
           keyExtractor={(item) => item.id.toString()}
           showsVerticalScrollIndicator={false}
+          contentContainerStyle={styles.listContainer}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
               onRefresh={() => loadOrders(true)}
               colors={[colors.accent]}
-              tintColor={colors.accent}
             />
           }
           ListEmptyComponent={
             <View style={styles.emptyCard}>
-              <Text style={styles.emptyText}>
-                {selectedFilter === 'TODAS'
-                  ? 'No hay órdenes registradas.'
-                  : `No hay órdenes en estado ${selectedFilter}.`}
-              </Text>
+              <Text style={styles.emptyText}>No hay órdenes registradas.</Text>
             </View>
           }
           renderItem={({ item }) => (
             <Pressable
-              onPress={() => {
-                setSelectedOrder(item);
-                setModalVisible(true);
-              }}
+              onPress={() => handleOpenDetails(item)}
               style={({ pressed }) => [
                 styles.card,
                 pressed && styles.cardPressed,
@@ -275,17 +323,19 @@ export function OrdersView() {
               <View
                 style={[
                   styles.cardTopBar,
-                  { backgroundColor: getStatusColor(item.status) },
+                  { backgroundColor: STATUS_COLORS[item.status] || colors.primary },
                 ]}
               />
-
               <View style={styles.cardBody}>
                 <View style={styles.cardHeader}>
                   <Text style={styles.orderId}>Orden #{item.id}</Text>
                   <View
                     style={[
                       styles.statusBadge,
-                      { backgroundColor: getStatusColor(item.status) },
+                      {
+                        backgroundColor:
+                          STATUS_COLORS[item.status] || colors.primary,
+                      },
                     ]}
                   >
                     <Text style={styles.statusText}>{item.status}</Text>
@@ -296,23 +346,18 @@ export function OrdersView() {
                   <Text style={styles.typeTag}>{getOrderTypeLabel(item)}</Text>
                 </View>
 
-                {item.customerName ? (
-                  <Text style={styles.detail}>Cliente: {item.customerName}</Text>
+                {item.branch?.name ? (
+                  <Text style={styles.detail}>Sucursal: {item.branch.name}</Text>
                 ) : null}
-                {item.type === 'DOMICILIO' && item.address ? (
-                  <Text style={styles.detail} numberOfLines={1}>
-                    Dirección: {item.address}
+
+                {item.customerName ? (
+                  <Text style={styles.detail}>
+                    Cliente: {item.customerName}
                   </Text>
                 ) : null}
-                {item.branch && (
-                  <Text style={styles.detail}>Sucursal: {item.branch.name}</Text>
-                )}
-                {item.user && (
-                  <Text style={styles.detail}>Atendió: {item.user.name}</Text>
-                )}
 
                 <View style={styles.cardFooter}>
-                  <Text style={styles.totalLabel}>Total de la orden</Text>
+                  <Text style={styles.totalLabel}>Total:</Text>
                   <Text style={styles.total}>
                     ${Number(item.total).toFixed(2)}
                   </Text>
@@ -320,11 +365,9 @@ export function OrdersView() {
               </View>
             </Pressable>
           )}
-          contentContainerStyle={styles.listContainer}
         />
       )}
 
-      {/* Modal de Detalles y Cambio de Estado */}
       <Modal visible={modalVisible} animationType="fade" transparent={true}>
         <Pressable
           style={styles.modalOverlay}
@@ -335,65 +378,44 @@ export function OrdersView() {
             onPress={(e) => e.stopPropagation()}
           >
             <View style={styles.modalTopBar} />
-
             <View style={styles.modalBody}>
               {selectedOrder && (
                 <>
                   <Text style={styles.modalTitle}>
-                    Detalles de Orden #{selectedOrder.id}
+                    Orden #{selectedOrder.id}
                   </Text>
 
                   <View style={styles.modalInfoBox}>
                     <Text style={styles.modalTextInfo}>
-                      <Text style={{ fontWeight: '800' }}>Tipo:</Text>{' '}
-                      {getOrderTypeLabel(selectedOrder)}
+                      Tipo: {getOrderTypeLabel(selectedOrder)}
                     </Text>
                     <Text style={styles.modalTextInfo}>
-                      <Text style={{ fontWeight: '800' }}>Estado actual:</Text>{' '}
-                      <Text
-                        style={{
-                          color: getStatusColor(selectedOrder.status),
-                          fontWeight: '900',
-                        }}
-                      >
-                        {selectedOrder.status}
-                      </Text>
+                      Estado: {selectedOrder.status}
                     </Text>
+                    {selectedOrder.branch?.name ? (
+                      <Text style={styles.modalTextInfo}>
+                        Sucursal: {selectedOrder.branch.name}
+                      </Text>
+                    ) : null}
                     {selectedOrder.customerName ? (
                       <Text style={styles.modalTextInfo}>
-                        <Text style={{ fontWeight: '800' }}>Cliente:</Text>{' '}
-                        {selectedOrder.customerName}
+                        Cliente: {selectedOrder.customerName}
                       </Text>
                     ) : null}
-                    {selectedOrder.type === 'DOMICILIO' && selectedOrder.address ? (
+                    {selectedOrder.type === 'DOMICILIO' &&
+                    selectedOrder.address ? (
                       <Text style={styles.modalTextInfo}>
-                        <Text style={{ fontWeight: '800' }}>Dirección:</Text>{' '}
-                        {selectedOrder.address}
+                        Dirección: {selectedOrder.address}
                       </Text>
                     ) : null}
-                    {selectedOrder.branch && (
-                      <Text style={styles.modalTextInfo}>
-                        <Text style={{ fontWeight: '800' }}>Sucursal:</Text>{' '}
-                        {selectedOrder.branch.name}
-                      </Text>
-                    )}
-                    {selectedOrder.user && (
-                      <Text style={styles.modalTextInfo}>
-                        <Text style={{ fontWeight: '800' }}>Atendió:</Text>{' '}
-                        {selectedOrder.user.name}
-                      </Text>
-                    )}
                   </View>
 
-                  <Text style={styles.productsHeader}>Productos en la orden</Text>
-                  <FlatList
-                    data={selectedOrder.items || []}
-                    keyExtractor={(item, index) => (item.id ?? index).toString()}
-                    showsVerticalScrollIndicator={false}
-                    renderItem={({ item }) => (
-                      <View style={styles.productRow}>
+                  <Text style={styles.productsHeader}>Productos</Text>
+                  <ScrollView style={styles.productList}>
+                    {selectedOrder.items?.map((item, idx) => (
+                      <View key={item.id ?? idx} style={styles.productRow}>
                         <Text style={styles.productName}>
-                          {item.product?.name || 'Producto'} (x{item.quantity})
+                          {item.quantity}x {item.product?.name || 'Producto'}
                         </Text>
                         <Text style={styles.productPrice}>
                           $
@@ -402,9 +424,8 @@ export function OrdersView() {
                           ).toFixed(2)}
                         </Text>
                       </View>
-                    )}
-                    style={styles.productList}
-                  />
+                    ))}
+                  </ScrollView>
 
                   <View style={styles.modalTotalBox}>
                     <Text style={styles.modalTotalLabel}>Total:</Text>
@@ -413,37 +434,38 @@ export function OrdersView() {
                     </Text>
                   </View>
 
-                  {/* Botones de cambio de estado permitidos para el rol */}
                   {allowedStatuses.length > 0 && (
                     <View style={styles.statusActionContainer}>
                       <Text style={styles.changeStatusLabel}>
-                        Cambiar estado a:
+                        Cambiar estado:
                       </Text>
                       <View style={styles.statusButtonsGrid}>
-                        {allowedStatuses.map(
-                          (st) =>
-                            selectedOrder.status !== st && (
-                              <Pressable
-                                key={st}
-                                onPress={() => handleStatusChange(st)}
-                                disabled={updating}
-                                style={({ pressed }) => [
-                                  styles.statusOptionBtn,
-                                  { backgroundColor: getStatusColor(st) },
-                                  pressed && styles.statusOptionBtnPressed,
-                                ]}
-                              >
-                                <Text style={styles.statusOptionText}>{st}</Text>
-                              </Pressable>
-                            ),
-                        )}
+                        {allowedStatuses.map((status) => (
+                          <Pressable
+                            key={status}
+                            disabled={updating || selectedOrder.status === status}
+                            onPress={() => handleChangeStatus(status)}
+                            style={({ pressed }) => [
+                              styles.statusOptionBtn,
+                              { backgroundColor: STATUS_COLORS[status] },
+                              selectedOrder.status === status && {
+                                opacity: 0.45,
+                              },
+                              pressed && styles.statusOptionBtnPressed,
+                            ]}
+                          >
+                            <Text style={styles.statusOptionText}>
+                              {status}
+                            </Text>
+                          </Pressable>
+                        ))}
                       </View>
                     </View>
                   )}
 
                   <Pressable
-                    onPress={() => setModalVisible(false)}
                     disabled={updating}
+                    onPress={() => setModalVisible(false)}
                     style={({ pressed }) => [
                       styles.closeModalBtn,
                       pressed && styles.closeModalBtnPressed,

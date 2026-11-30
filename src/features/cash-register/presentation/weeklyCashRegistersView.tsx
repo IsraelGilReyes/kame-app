@@ -1,4 +1,4 @@
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
@@ -15,29 +15,44 @@ import { getWeeklyCashRegisters } from '../infrastructure/datasources/cash-regis
 import { styles } from './weeklyCashRegistersView.styles';
 
 export function WeeklyCashRegistersView() {
-  const { user } = useAuth();
+  const { user, openExpirationPrompt } = useAuth();
+  const params = useLocalSearchParams<{ branchId?: string }>();
+
+  const isAdminGeneral = user?.role === 'ADMIN_GENERAL';
+  const paramBranchId = params.branchId ? Number(params.branchId) : null;
+
+  // Solo ADMIN_GENERAL puede usar la sucursal elegida en parámetros; GERENTE/CAJERO usan la suya
+  const branchId = isAdminGeneral
+    ? (paramBranchId ?? user?.branchId ?? null)
+    : (user?.branchId ?? null);
 
   const [loading, setLoading] = useState<boolean>(true);
   const [weeklyRegisters, setWeeklyRegisters] = useState<CashRegister[]>([]);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
   const [modalVisible, setModalVisible] = useState<boolean>(false);
-  const [selectedRegister, setSelectedRegister] = useState<CashRegister | null>(null);
-
-  const branchId = user?.branchId || 1;
+  const [selectedRegister, setSelectedRegister] = useState<CashRegister | null>(
+    null,
+  );
 
   const loadWeeklyData = useCallback(async () => {
+    if (!branchId) {
+      setWeeklyRegisters([]);
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
       setErrorMsg('');
-      const data = await getWeeklyCashRegisters(branchId);
+      const data = await getWeeklyCashRegisters(branchId, openExpirationPrompt);
       setWeeklyRegisters(data);
     } catch (error: any) {
       setErrorMsg(error.message || 'No se pudo cargar el historial de cajas.');
     } finally {
       setLoading(false);
     }
-  }, [branchId]);
+  }, [branchId, openExpirationPrompt]);
 
   useFocusEffect(
     useCallback(() => {
@@ -50,9 +65,18 @@ export function WeeklyCashRegistersView() {
     setModalVisible(true);
   };
 
+  const getBranchLabel = (register?: CashRegister | null) => {
+    const branchObj =
+      (register as any)?.branch || (weeklyRegisters[0] as any)?.branch;
+    if (branchObj?.name) return branchObj.name;
+    const resolvedId = (register as any)?.branchId ?? branchId;
+    return resolvedId ? `Sucursal #${resolvedId}` : 'Sucursal no especificada';
+  };
+
   const renderItem = ({ item }: { item: CashRegister }) => {
     const openerName = item.openedBy?.name || 'Usuario';
     const isOpen = item.status === 'OPEN';
+    const itemBranchName = getBranchLabel(item);
 
     return (
       <Pressable
@@ -89,9 +113,18 @@ export function WeeklyCashRegistersView() {
             </View>
           </View>
 
+          {isAdminGeneral ? (
+            <Text style={styles.dateText}>Sucursal: {itemBranchName}</Text>
+          ) : null}
+
           <Text style={styles.dateText}>
             Apertura: {new Date(item.openedAt).toLocaleString()}
           </Text>
+          {!isOpen && item.closedAt ? (
+            <Text style={styles.dateText}>
+              Cierre: {new Date(item.closedAt).toLocaleString()}
+            </Text>
+          ) : null}
           <Text style={styles.dateText}>Por: {openerName}</Text>
 
           <View style={styles.cardFooter}>
@@ -132,7 +165,11 @@ export function WeeklyCashRegistersView() {
 
       <View style={styles.header}>
         <Text style={styles.title}>Historial de Cajas</Text>
-        <Text style={styles.subtitle}>Aperturas y ventas recaudadas</Text>
+        <Text style={styles.subtitle}>
+          {isAdminGeneral
+            ? `${getBranchLabel()} • Aperturas y ventas recaudadas`
+            : 'Aperturas y ventas recaudadas'}
+        </Text>
       </View>
 
       {errorMsg ? (
@@ -176,6 +213,15 @@ export function WeeklyCashRegistersView() {
                   </Text>
 
                   <View style={styles.detailBox}>
+                    {isAdminGeneral ? (
+                      <View style={styles.detailRow}>
+                        <Text style={styles.detailLabel}>Sucursal:</Text>
+                        <Text style={styles.detailValue}>
+                          {getBranchLabel(selectedRegister)}
+                        </Text>
+                      </View>
+                    ) : null}
+
                     <View style={styles.detailRow}>
                       <Text style={styles.detailLabel}>Estado:</Text>
                       <Text

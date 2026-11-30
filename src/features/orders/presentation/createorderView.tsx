@@ -1,7 +1,8 @@
-// src/features/orders/presentation/createorderView.tsx
+
+//src\features\orders\presentation\createorderView.tsx
 
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -11,7 +12,13 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { BranchSelectorDropdown } from '../../../shared/components/BranchSelectorDropdown';
 import { colors } from '../../../shared/theme/colors';
+import { useAuth } from '../../auth/presentation/context/AuthContext';
+import {
+  BranchOption,
+  getBranchesForCashRegister,
+} from '../../cash-register/infrastructure/datasources/cash-register-api.datasource';
 import { Product } from '../../products/domain/entities';
 import { getProducts } from '../../products/infrastructure/datasources/products-api.datasource';
 import { OrderType } from '../domain/entities';
@@ -28,46 +35,84 @@ interface SelectedItem {
   quantity: number;
 }
 
-type FocusedInput = 'branchId' | 'customerName' | 'address' | null;
+type FocusedInput = 'customerName' | 'address' | null;
 
 export function CreateOrderView() {
   const router = useRouter();
+  const { user, openExpirationPrompt } = useAuth();
+
+  const isAdminGeneral = user?.role === 'ADMIN_GENERAL';
+
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState<boolean>(false);
 
-  // Pestaña activa en el teléfono: 'catalog' o 'summary'
   const [activeTab, setActiveTab] = useState<'catalog' | 'summary'>('catalog');
-
-  // Lista de productos seleccionados para la orden
   const [selectedItems, setSelectedItems] = useState<SelectedItem[]>([]);
 
-  // Configuración de la orden
-  const [branchId, setBranchId] = useState<string>('1');
+  const [branches, setBranches] = useState<BranchOption[]>([]);
+  const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
+  const [selectedBranchId, setSelectedBranchId] = useState<number | null>(
+    user?.branchId ?? null,
+  );
+
   const [orderType, setOrderType] = useState<OrderType>('LOCAL');
   const [customerName, setCustomerName] = useState<string>('');
   const [address, setAddress] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [focusedInput, setFocusedInput] = useState<FocusedInput>(null);
 
-  // Cargar el catálogo de productos disponibles
-  const loadProducts = async () => {
+  useEffect(() => {
+    if (!isAdminGeneral) {
+      setSelectedBranchId(user?.branchId ?? null);
+    }
+  }, [isAdminGeneral, user?.branchId]);
+
+  useEffect(() => {
+    if (!isAdminGeneral) return;
+
+    let mounted = true;
+    (async () => {
+      try {
+        setLoadingBranches(true);
+        const list = await getBranchesForCashRegister(openExpirationPrompt);
+        if (!mounted) return;
+        setBranches(list);
+        if (list.length > 0) {
+          setSelectedBranchId((prev) => prev ?? list[0].id);
+        }
+      } catch (error: any) {
+        if (mounted) {
+          setErrorMsg(error.message || 'No se pudieron cargar las sucursales.');
+        }
+      } finally {
+        if (mounted) {
+          setLoadingBranches(false);
+        }
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [isAdminGeneral, openExpirationPrompt]);
+
+  const loadProducts = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await getProducts();
+      const data = await (getProducts as any)(openExpirationPrompt);
       setProducts(data);
     } catch (error) {
       console.error('Error al cargar productos:', error);
     } finally {
       setLoading(false);
     }
-  };
+  }, [openExpirationPrompt]);
 
   useEffect(() => {
     loadProducts();
-  }, []);
+  }, [loadProducts]);
 
-  // Agregar o incrementar un producto en la orden
   const handleAddProduct = (product: Product) => {
     setErrorMsg('');
     setSelectedItems((prevItems) => {
@@ -78,34 +123,31 @@ export function CreateOrderView() {
             ? { ...item, quantity: item.quantity + 1 }
             : item,
         );
-      } else {
-        return [
-          ...prevItems,
-          {
-            productId: product.id,
-            name: product.name,
-            price: Number(product.price),
-            quantity: 1,
-          },
-        ];
       }
+      return [
+        ...prevItems,
+        {
+          productId: product.id,
+          name: product.name,
+          price: Number(product.price),
+          quantity: 1,
+        },
+      ];
     });
   };
 
-  // Disminuir o eliminar un producto de la orden
   const handleRemoveProduct = (productId: number) => {
-    setSelectedItems((prevItems) => {
-      return prevItems
+    setSelectedItems((prevItems) =>
+      prevItems
         .map((item) =>
           item.productId === productId
             ? { ...item, quantity: item.quantity - 1 }
             : item,
         )
-        .filter((item) => item.quantity > 0);
-    });
+        .filter((item) => item.quantity > 0),
+    );
   };
 
-  // Cambiar entre pedido LOCAL y DOMICILIO
   const handleSelectOrderType = (type: OrderType) => {
     setErrorMsg('');
     setOrderType(type);
@@ -114,17 +156,12 @@ export function CreateOrderView() {
     }
   };
 
-  // Calcular el total de la orden
-  const calculateTotal = () => {
-    return selectedItems.reduce((acc, item) => acc + item.price * item.quantity, 0);
-  };
+  const calculateTotal = () =>
+    selectedItems.reduce((acc, item) => acc + item.price * item.quantity, 0);
 
-  // Obtener cantidad total de productos seleccionados para el badge
-  const getTotalItemsCount = () => {
-    return selectedItems.reduce((acc, item) => acc + item.quantity, 0);
-  };
+  const getTotalItemsCount = () =>
+    selectedItems.reduce((acc, item) => acc + item.quantity, 0);
 
-  // Guardar la orden en el backend
   const handleSubmitOrder = async () => {
     if (selectedItems.length === 0) {
       setErrorMsg('Debes agregar al menos un producto a la orden.');
@@ -132,21 +169,32 @@ export function CreateOrderView() {
       return;
     }
 
-    const numericBranchId = parseInt(branchId, 10);
-    if (isNaN(numericBranchId) || numericBranchId <= 0) {
-      setErrorMsg('ID de sucursal inválido.');
+    const targetBranchId = isAdminGeneral
+      ? selectedBranchId
+      : (user?.branchId ?? null);
+
+    if (!targetBranchId) {
+      setErrorMsg(
+        isAdminGeneral
+          ? 'Selecciona una sucursal de la lista para crear la orden.'
+          : 'Tu usuario no tiene una sucursal asignada.',
+      );
       setActiveTab('summary');
       return;
     }
 
     if (orderType === 'DOMICILIO') {
       if (!customerName.trim()) {
-        setErrorMsg('Ingresa el nombre del cliente para pedidos a domicilio.');
+        setErrorMsg(
+          'Ingresa el nombre del cliente para pedidos a domicilio.',
+        );
         setActiveTab('summary');
         return;
       }
       if (!address.trim()) {
-        setErrorMsg('Ingresa la dirección de entrega para pedidos a domicilio.');
+        setErrorMsg(
+          'Ingresa la dirección de entrega para pedidos a domicilio.',
+        );
         setActiveTab('summary');
         return;
       }
@@ -157,7 +205,7 @@ export function CreateOrderView() {
       setErrorMsg('');
 
       const orderPayload: CreateOrderPayload = {
-        branchId: numericBranchId,
+        ...(isAdminGeneral ? { branchId: targetBranchId } : {}),
         type: orderType,
         ...(orderType === 'DOMICILIO'
           ? {
@@ -165,7 +213,9 @@ export function CreateOrderView() {
               address: address.trim(),
             }
           : {
-              ...(customerName.trim() ? { customerName: customerName.trim() } : {}),
+              ...(customerName.trim()
+                ? { customerName: customerName.trim() }
+                : {}),
             }),
         items: selectedItems.map((i) => ({
           productId: i.productId,
@@ -173,7 +223,7 @@ export function CreateOrderView() {
         })),
       };
 
-      await createOrder(orderPayload);
+      await createOrder(orderPayload, openExpirationPrompt);
       router.back();
     } catch (error: any) {
       setErrorMsg(error.message || 'No se pudo crear la orden.');
@@ -184,14 +234,12 @@ export function CreateOrderView() {
 
   return (
     <View style={styles.container}>
-      {/* Barra superior */}
       <View style={styles.topBar}>
         <View style={styles.badge}>
           <Text style={styles.badgeText}>PEDIDOS</Text>
         </View>
       </View>
 
-      {/* Encabezado */}
       <View style={styles.header}>
         <Text style={styles.title}>Nueva Orden</Text>
         <Text style={styles.subtitle}>
@@ -205,7 +253,6 @@ export function CreateOrderView() {
         </View>
       ) : null}
 
-      {/* Selector de Pestañas para Móvil (Tabs) */}
       <View style={styles.tabsContainer}>
         <Pressable
           onPress={() => setActiveTab('catalog')}
@@ -242,7 +289,6 @@ export function CreateOrderView() {
         </Pressable>
       </View>
 
-      {/* Contenido condicional según la pestaña seleccionada en el teléfono */}
       {activeTab === 'catalog' ? (
         <View style={styles.sectionContainer}>
           <Text style={styles.sectionHint}>
@@ -290,7 +336,6 @@ export function CreateOrderView() {
         >
           <Text style={styles.sectionTitle}>Tipo de Pedido y Sucursal</Text>
 
-          {/* Selector LOCAL / DOMICILIO */}
           <View style={styles.typeSelectorRow}>
             <Pressable
               onPress={() => handleSelectOrderType('LOCAL')}
@@ -327,20 +372,33 @@ export function CreateOrderView() {
             </Pressable>
           </View>
 
-          <Text style={styles.label}>ID de Sucursal</Text>
-          <TextInput
-            style={[
-              styles.input,
-              focusedInput === 'branchId' && styles.inputFocused,
-            ]}
-            value={branchId}
-            onChangeText={setBranchId}
-            onFocus={() => setFocusedInput('branchId')}
-            onBlur={() => setFocusedInput(null)}
-            keyboardType="numeric"
-          />
+          {isAdminGeneral ? (
+            loadingBranches ? (
+              <ActivityIndicator
+                size="small"
+                color={colors.accent}
+                style={{ marginVertical: 10 }}
+              />
+            ) : (
+              <BranchSelectorDropdown
+                label="Sucursal"
+                branches={branches}
+                selectedBranchId={selectedBranchId}
+                onSelectBranch={(id) => {
+                  setSelectedBranchId(id ?? null);
+                  if (errorMsg) setErrorMsg('');
+                }}
+                disabled={submitting}
+              />
+            )
+          ) : (
+            <Text style={styles.sectionHint}>
+              Sucursal asignada:{' '}
+              {user?.branch?.name ||
+                (user?.branchId ? `Sucursal #${user.branchId}` : 'No asignada')}
+            </Text>
+          )}
 
-          {/* Campos condicionales según el tipo de orden */}
           {orderType === 'DOMICILIO' ? (
             <>
               <Text style={styles.label}>Nombre del Cliente *</Text>
@@ -364,7 +422,7 @@ export function CreateOrderView() {
                   styles.multilineInput,
                   focusedInput === 'address' && styles.inputFocused,
                 ]}
-                placeholder="Calle, número, colonia y referencias"
+                placeholder="Calle, colonia y referencias"
                 placeholderTextColor={colors.muted}
                 value={address}
                 onChangeText={setAddress}
@@ -400,7 +458,8 @@ export function CreateOrderView() {
           <View style={styles.orderItemList}>
             {selectedItems.length === 0 ? (
               <Text style={styles.emptyText}>
-                No hay productos agregados aún. Selecciona algunos en la pestaña de catálogo.
+                No hay productos agregados aún. Selecciona algunos en la pestaña de
+                catálogo.
               </Text>
             ) : (
               selectedItems.map((item) => (

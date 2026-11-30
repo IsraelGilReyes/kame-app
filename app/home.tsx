@@ -1,6 +1,6 @@
 import { Feather } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -20,6 +20,7 @@ type MenuModule = {
   icon: keyof typeof Feather.glyphMap;
   route: string;
   color: string;
+  roles?: string[];
 };
 
 const menuModules: MenuModule[] = [
@@ -34,7 +35,7 @@ const menuModules: MenuModule[] = [
   {
     id: 'orders',
     title: 'Órdenes',
-    description: 'Pedidos activos y cocina',
+    description: 'Pedidos activos y entregas',
     icon: 'clipboard',
     route: '/orders',
     color: colors.success,
@@ -55,6 +56,15 @@ const menuModules: MenuModule[] = [
     route: '/branches',
     color: colors.primary,
   },
+  {
+    id: 'users',
+    title: 'Usuarios',
+    description: 'Cuentas, roles y bajas de personal',
+    icon: 'users',
+    route: '/users',
+    color: colors.secondary,
+    roles: ['ADMIN_GENERAL', 'GERENTE'],
+  },
 ];
 
 export default function HomeScreen() {
@@ -65,6 +75,13 @@ export default function HomeScreen() {
 
   const displayName = user?.name || 'Usuario';
   const initial = displayName.trim().charAt(0).toUpperCase() || 'U';
+  const userRole = user?.role || '';
+
+  const visibleModules = useMemo(() => {
+    return menuModules.filter(
+      (mod) => !mod.roles || mod.roles.includes(userRole),
+    );
+  }, [userRole]);
 
   const handleOpenLogoutConfirm = () => {
     setProfileVisible(false);
@@ -134,12 +151,14 @@ export default function HomeScreen() {
         {/* Encabezado de sección */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Módulos operativos</Text>
-          <Text style={styles.sectionCount}>{menuModules.length} disponibles</Text>
+          <Text style={styles.sectionCount}>
+            {visibleModules.length} disponibles
+          </Text>
         </View>
 
         {/* Grid de Tarjetas */}
         <View style={styles.gridContainer}>
-          {menuModules.map((item) => (
+          {visibleModules.map((item) => (
             <Pressable
               key={item.id}
               onPress={() => router.push(item.route as any)}
