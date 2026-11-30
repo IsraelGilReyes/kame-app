@@ -1,7 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import { useEffect } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Image,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 export default function IndexScreen() {
   const router = useRouter();
@@ -13,7 +19,7 @@ export default function IndexScreen() {
         await new Promise((resolve) => setTimeout(resolve, 1000));
 
         // 2. Validar usando la misma llave con la que se guarda en el AuthContext (@kame_token)
-        const token = await AsyncStorage.getItem('@kame_token'); 
+        const token = await AsyncStorage.getItem('@kame_token');
 
         // 3. Redirección basada en la existencia del token
         if (token) {
@@ -30,11 +36,16 @@ export default function IndexScreen() {
     };
 
     checkSession();
-  }, []);
+  }, [router]);
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Kame App</Text>
+      <Image
+        source={require('../assets/images/icon.png')}
+        style={styles.logo}
+        resizeMode="contain"
+      />
+      <Text style={styles.title}>Slice Manager</Text>
       <Text style={styles.subtitle}>Verificando sesión...</Text>
       <ActivityIndicator size="large" color="#e63946" />
     </View>
@@ -48,6 +59,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: '#fff',
     padding: 16,
+  },
+  logo: {
+    width: 150,
+    height: 150,
+    marginBottom: 16,
+    borderRadius: 24,
   },
   title: {
     fontSize: 28,

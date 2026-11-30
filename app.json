@@ -1,14 +1,18 @@
 {
   "expo": {
-    "name": "kame-app",
-    "slug": "kame-app",
+    "name": "Slice Manager",
+    "slug": "slice-manager",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "kameapp",
+    "scheme": "slicemanager",
     "userInterfaceStyle": "light",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Slice Manager necesita acceso a tu ubicación para mostrarte información cercana mientras usas la aplicación.",
+        "NSContactsUsageDescription": "Slice Manager necesita acceso a tus contactos para facilitar la selección y conexión con otras personas."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +22,12 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "softwareKeyboardLayoutMode": "resize"
+      "softwareKeyboardLayoutMode": "resize",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "READ_CONTACTS"
+      ]
     },
     "web": {
       "output": "static",
@@ -35,9 +44,19 @@
         }
       ],
       "expo-font",
-      "expo-image",
-      "expo-status-bar",
-      "expo-web-browser"
+      "expo-web-browser",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Slice Manager necesita acceso a tu ubicación para mostrarte información cercana mientras usas la aplicación."
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Slice Manager necesita acceso a tus contactos para facilitar la selección y conexión con otras personas."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

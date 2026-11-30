@@ -1,3 +1,5 @@
+export type AppRole = 'ADMIN_GENERAL' | 'GERENTE' | 'CAJERO' | 'REPARTIDOR';
+
 export interface LoginCredentials {
   email: string;
   password: string;
@@ -9,6 +11,7 @@ export interface AuthResponse {
     id: number;
     name: string;
     email: string;
-    role: 'COCINA' | 'REPARTIDOR' | 'GERENTE' | 'CAJERO';
+    role: AppRole;
+    branchId?: number | null;
   };
 }

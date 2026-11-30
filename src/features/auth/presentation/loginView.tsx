@@ -2,10 +2,12 @@ import { Feather } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { ComponentRef, useRef, useState } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
+  StyleSheet,
   Text,
   TextInput,
   View,
@@ -87,8 +89,12 @@ export function LoginView() {
           </View>
 
           <View style={styles.brandRow}>
-            <View style={styles.logo}>
-              <Text style={styles.logoText}>S</Text>
+            <View style={[styles.logo, localStyles.logoContainer]}>
+              <Image
+                source={require('../../../../assets/images/icon.png')}
+                style={localStyles.logoImage}
+                resizeMode="cover"
+              />
             </View>
 
             <View style={styles.brandTextGroup}>
@@ -243,3 +249,14 @@ export function LoginView() {
     </KeyboardAvoidingView>
   );
 }
+
+const localStyles = StyleSheet.create({
+  logoContainer: {
+    backgroundColor: '#000000',
+    overflow: 'hidden',
+  },
+  logoImage: {
+    width: '100%',
+    height: '100%',
+  },
+});

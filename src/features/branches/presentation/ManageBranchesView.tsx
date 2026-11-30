@@ -13,8 +13,9 @@ import { colors } from '../../../shared/theme/colors';
 import { useAuth } from '../../auth/presentation/context/AuthContext';
 import { Branch } from '../domain/entities';
 import {
+  activateBranch,
   createBranch,
-  deleteBranch,
+  deactivateBranch,
   getBranches,
   updateBranch,
 } from '../infrastructure/datasources/branches-api.datasource';
@@ -41,11 +42,12 @@ export function ManageBranchesView() {
   const [addressInput, setAddressInput] = useState<string>('');
   const [focusedInput, setFocusedInput] = useState<FocusedInput>(null);
 
-  // Estado del Modal de Confirmación de Eliminación
-  const [deleteModalVisible, setDeleteModalVisible] = useState<boolean>(false);
-  const [branchToDelete, setBranchToDelete] = useState<Branch | null>(null);
+  // Estado del Modal de Confirmación (Desactivar / Activar)
+  const [statusModalVisible, setStatusModalVisible] = useState<boolean>(false);
+  const [branchTarget, setBranchTarget] = useState<Branch | null>(null);
 
-  const canManageBranches = ['ADMIN_GENERAL', 'GERENTE'].includes(user?.role || '');
+  const isAdminGeneral = user?.role === 'ADMIN_GENERAL';
+  const canViewBranches = ['ADMIN_GENERAL', 'GERENTE'].includes(user?.role || '');
 
   const loadBranches = useCallback(async () => {
     try {
@@ -62,16 +64,17 @@ export function ManageBranchesView() {
 
   useFocusEffect(
     useCallback(() => {
-      if (!canManageBranches) {
+      if (!canViewBranches) {
         setErrorMsg('Acceso restringido a gerentes y administradores.');
         setLoading(false);
         return;
       }
       loadBranches();
-    }, [canManageBranches, loadBranches]),
+    }, [canViewBranches, loadBranches]),
   );
 
   const handleOpenCreateModal = () => {
+    if (!isAdminGeneral) return;
     setIsEditing(false);
     setSelectedBranchId(null);
     setNameInput('');
@@ -82,6 +85,7 @@ export function ManageBranchesView() {
   };
 
   const handleOpenEditModal = (branch: Branch) => {
+    if (!isAdminGeneral) return;
     setIsEditing(true);
     setSelectedBranchId(branch.id);
     setNameInput(branch.name);
@@ -92,6 +96,7 @@ export function ManageBranchesView() {
   };
 
   const handleSaveBranch = async () => {
+    if (!isAdminGeneral) return;
     setErrorMsg('');
     setSuccessMsg('');
 
@@ -126,41 +131,52 @@ export function ManageBranchesView() {
     }
   };
 
-  const confirmDeleteBranch = (branch: Branch) => {
-    setBranchToDelete(branch);
-    setDeleteModalVisible(true);
+  const confirmToggleBranchStatus = (branch: Branch) => {
+    if (!isAdminGeneral) return;
+    setBranchTarget(branch);
+    setStatusModalVisible(true);
   };
 
-  const handleDeleteBranch = async () => {
-    if (!branchToDelete) return;
+  const handleToggleBranchStatus = async () => {
+    if (!branchTarget || !isAdminGeneral) return;
+    const isCurrentlyActive = branchTarget.active !== false;
 
     try {
       setActionLoading(true);
-      await deleteBranch(branchToDelete.id);
+      if (isCurrentlyActive) {
+        await deactivateBranch(branchTarget.id);
+        setSuccessMsg('¡Sucursal desactivada correctamente!');
+      } else {
+        await activateBranch(branchTarget);
+        setSuccessMsg('¡Sucursal activada correctamente!');
+      }
 
-      setDeleteModalVisible(false);
-      setBranchToDelete(null);
-      setSuccessMsg('¡Sucursal eliminada correctamente!');
+      setStatusModalVisible(false);
+      setBranchTarget(null);
       await loadBranches();
     } catch (error: any) {
-      setDeleteModalVisible(false);
-      setErrorMsg(error.message || 'No se pudo eliminar la sucursal.');
+      setStatusModalVisible(false);
+      setErrorMsg(
+        error.message || 'No se pudo cambiar el estado de la sucursal.',
+      );
     } finally {
       setActionLoading(false);
     }
   };
 
-  if (!canManageBranches) {
+  if (!canViewBranches) {
     return (
       <View style={[styles.container, styles.centerContent]}>
         <View style={styles.errorBanner}>
           <Text style={styles.errorBannerText}>
-            Acceso denegado. Solo gerentes y administradores pueden administrar sucursales.
+            Acceso denegado. Solo gerentes y administradores pueden consultar sucursales.
           </Text>
         </View>
       </View>
     );
   }
+
+  const targetIsActive = branchTarget ? branchTarget.active !== false : true;
 
   return (
     <View style={styles.container}>
@@ -174,7 +190,11 @@ export function ManageBranchesView() {
       {/* Encabezado */}
       <View style={styles.header}>
         <Text style={styles.title}>Gestión de Sucursales</Text>
-        <Text style={styles.subtitle}>Crear, modificar y eliminar ubicaciones</Text>
+        <Text style={styles.subtitle}>
+          {isAdminGeneral
+            ? 'Crear, modificar y activar/desactivar ubicaciones'
+            : 'Consulta de sucursal asignada'}
+        </Text>
       </View>
 
       {/* Banners de Notificación */}
@@ -190,19 +210,21 @@ export function ManageBranchesView() {
         </View>
       ) : null}
 
-      {/* Botón para Nueva Sucursal */}
-      <Pressable
-        onPress={handleOpenCreateModal}
-        style={({ pressed }) => [
-          styles.createButton,
-          pressed && styles.createButtonPressed,
-        ]}
-      >
-        <View style={styles.createIconBox}>
-          <Text style={styles.createIconText}>+</Text>
-        </View>
-        <Text style={styles.createButtonText}>Registrar Nueva Sucursal</Text>
-      </Pressable>
+      {/* Botón para Nueva Sucursal (Solo ADMIN_GENERAL) */}
+      {isAdminGeneral && (
+        <Pressable
+          onPress={handleOpenCreateModal}
+          style={({ pressed }) => [
+            styles.createButton,
+            pressed && styles.createButtonPressed,
+          ]}
+        >
+          <View style={styles.createIconBox}>
+            <Text style={styles.createIconText}>+</Text>
+          </View>
+          <Text style={styles.createButtonText}>Registrar Nueva Sucursal</Text>
+        </Pressable>
+      )}
 
       {loading ? (
         <ActivityIndicator size="large" color={colors.accent} style={{ marginTop: 40 }} />
@@ -211,53 +233,84 @@ export function ManageBranchesView() {
           data={branches}
           keyExtractor={(item) => item.id.toString()}
           showsVerticalScrollIndicator={false}
-          renderItem={({ item }) => (
-            <View style={styles.card}>
-              <View style={styles.cardTopBar} />
+          renderItem={({ item }) => {
+            const isActive = item.active !== false;
+            return (
+              <View style={[styles.card, !isActive && { opacity: 0.72 }]}>
+                <View style={styles.cardTopBar} />
 
-              <View style={styles.cardBody}>
-                <View style={styles.cardHeader}>
-                  <Text style={styles.branchName}>{item.name}</Text>
-                  <View style={styles.idBadge}>
-                    <Text style={styles.idBadgeText}>ID #{item.id}</Text>
-                  </View>
-                </View>
-
-                <Text style={styles.branchAddress}>{item.address}</Text>
-
-                <View style={styles.cardActions}>
-                  <Pressable
-                    onPress={() => handleOpenEditModal(item)}
-                    style={({ pressed }) => [
-                      styles.editBtn,
-                      pressed && styles.editBtnPressed,
-                    ]}
-                  >
-                    <Text style={styles.editBtnText}>Modificar</Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => confirmDeleteBranch(item)}
-                    style={({ pressed }) => [
-                      styles.deleteBtn,
-                      pressed && styles.deleteBtnPressed,
-                    ]}
-                  >
-                    {({ pressed }) => (
-                      <Text
+                <View style={styles.cardBody}>
+                  <View style={styles.cardHeader}>
+                    <Text style={styles.branchName}>{item.name}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <View
                         style={[
-                          styles.deleteBtnText,
-                          pressed && styles.deleteBtnTextPressed,
+                          styles.idBadge,
+                          {
+                            backgroundColor: isActive ? '#DCFCE7' : '#FEE2E2',
+                          },
                         ]}
                       >
-                        Eliminar
-                      </Text>
-                    )}
-                  </Pressable>
+                        <Text
+                          style={[
+                            styles.idBadgeText,
+                            {
+                              color: isActive ? '#166534' : '#991B1B',
+                            },
+                          ]}
+                        >
+                          {isActive ? 'ACTIVA' : 'DESACTIVADA'}
+                        </Text>
+                      </View>
+                      <View style={styles.idBadge}>
+                        <Text style={styles.idBadgeText}>ID #{item.id}</Text>
+                      </View>
+                    </View>
+                  </View>
+
+                  <Text style={styles.branchAddress}>{item.address}</Text>
+
+                  {isAdminGeneral && (
+                    <View style={styles.cardActions}>
+                      <Pressable
+                        onPress={() => handleOpenEditModal(item)}
+                        style={({ pressed }) => [
+                          styles.editBtn,
+                          pressed && styles.editBtnPressed,
+                        ]}
+                      >
+                        <Text style={styles.editBtnText}>Modificar</Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => confirmToggleBranchStatus(item)}
+                        style={({ pressed }) => [
+                          styles.deleteBtn,
+                          !isActive && {
+                            backgroundColor: '#DCFCE7',
+                            borderColor: '#86EFAC',
+                          },
+                          pressed && styles.deleteBtnPressed,
+                        ]}
+                      >
+                        {({ pressed }) => (
+                          <Text
+                            style={[
+                              styles.deleteBtnText,
+                              !isActive && { color: '#166534' },
+                              pressed && styles.deleteBtnTextPressed,
+                            ]}
+                          >
+                            {isActive ? 'Desactivar' : 'Activar'}
+                          </Text>
+                        )}
+                      </Pressable>
+                    </View>
+                  )}
                 </View>
               </View>
-            </View>
-          )}
+            );
+          }}
           contentContainerStyle={styles.listContainer}
           ListEmptyComponent={
             <View style={styles.emptyCard}>
@@ -343,21 +396,30 @@ export function ManageBranchesView() {
         </View>
       </Modal>
 
-      {/* MODAL DE CONFIRMACIÓN DE ELIMINACIÓN */}
-      <Modal visible={deleteModalVisible} animationType="fade" transparent={true}>
+      {/* MODAL DE CONFIRMACIÓN DE ACTIVAR / DESACTIVAR */}
+      <Modal visible={statusModalVisible} animationType="fade" transparent={true}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <View style={[styles.modalTopBar, { backgroundColor: colors.danger }]} />
+            <View
+              style={[
+                styles.modalTopBar,
+                { backgroundColor: targetIsActive ? colors.danger : colors.success },
+              ]}
+            />
 
             <View style={styles.modalBody}>
-              <Text style={styles.modalTitle}>Eliminar Sucursal</Text>
+              <Text style={styles.modalTitle}>
+                {targetIsActive ? 'Desactivar Sucursal' : 'Activar Sucursal'}
+              </Text>
               <Text style={styles.modalSubtitle}>
-                ¿Estás seguro de que deseas eliminar la sucursal &quot;{branchToDelete?.name}&quot;? Esta acción no se puede deshacer.
+                {targetIsActive
+                  ? `¿Deseas desactivar la sucursal "${branchTarget?.name}"? Se conservará su historial sin borrar registros.`
+                  : `¿Deseas reactivar la sucursal "${branchTarget?.name}"?`}
               </Text>
 
               <View style={styles.modalActions}>
                 <Pressable
-                  onPress={() => setDeleteModalVisible(false)}
+                  onPress={() => setStatusModalVisible(false)}
                   disabled={actionLoading}
                   style={({ pressed }) => [
                     styles.modalCancelBtn,
@@ -368,17 +430,20 @@ export function ManageBranchesView() {
                 </Pressable>
 
                 <Pressable
-                  onPress={handleDeleteBranch}
+                  onPress={handleToggleBranchStatus}
                   disabled={actionLoading}
                   style={[
                     styles.modalDeleteBtn,
+                    !targetIsActive && { backgroundColor: colors.success },
                     actionLoading && { opacity: 0.7 },
                   ]}
                 >
                   {actionLoading ? (
                     <ActivityIndicator color={colors.surface} size="small" />
                   ) : (
-                    <Text style={styles.modalDeleteText}>Sí, Eliminar</Text>
+                    <Text style={styles.modalDeleteText}>
+                      {targetIsActive ? 'Sí, Desactivar' : 'Sí, Activar'}
+                    </Text>
                   )}
                 </Pressable>
               </View>

@@ -1,3 +1,5 @@
+//src\features\orders\domain\entities.ts
+
 export type OrderStatus =
   | 'PENDIENTE'
   | 'PREPARACION'

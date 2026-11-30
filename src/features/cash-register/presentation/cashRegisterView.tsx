@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -13,19 +13,35 @@ import { colors } from '../../../shared/theme/colors';
 import { useAuth } from '../../auth/presentation/context/AuthContext';
 import { CashRegister } from '../domain/entites';
 import {
+  BranchOption,
   closeCashRegister,
   getActiveCashRegister,
+  getBranchesForCashRegister,
   openCashRegister,
 } from '../infrastructure/datasources/cash-register-api.datasource';
 import { styles } from './cashRegisterView.styles';
 
 export function CashRegisterView() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, openExpirationPrompt } = useAuth();
+
+  const isAdminGeneral = user?.role === 'ADMIN_GENERAL';
+  const canViewWeeklyHistory = ['ADMIN_GENERAL', 'GERENTE'].includes(
+    user?.role || '',
+  );
+
+  const [branches, setBranches] = useState<BranchOption[]>([]);
+  const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
+  const [branchesExpanded, setBranchesExpanded] = useState<boolean>(false);
+  const [selectedBranchId, setSelectedBranchId] = useState<number | null>(
+    user?.branchId ?? null,
+  );
 
   const [loading, setLoading] = useState<boolean>(true);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
-  const [currentRegister, setCurrentRegister] = useState<CashRegister | null>(null);
+  const [currentRegister, setCurrentRegister] = useState<CashRegister | null>(
+    null,
+  );
   const [initialAmountInput, setInitialAmountInput] = useState<string>('');
   const [inputFocused, setInputFocused] = useState<boolean>(false);
 
@@ -34,18 +50,71 @@ export function CashRegisterView() {
   const [successMsg, setSuccessMsg] = useState<string>('');
 
   // Estado para el Modal de Confirmación de Cierre de Caja
-  const [confirmModalVisible, setConfirmModalVisible] = useState<boolean>(false);
+  const [confirmModalVisible, setConfirmModalVisible] =
+    useState<boolean>(false);
 
-  const branchId = user?.branchId || 1;
-  const branchName = user?.branch?.name || 'Sucursal Principal';
+  // Solo ADMIN_GENERAL puede elegir sucursal; GERENTE/CAJERO usan su propia sucursal
+  const activeBranchId = isAdminGeneral
+    ? selectedBranchId
+    : (user?.branchId ?? null);
 
-  const canViewWeeklyHistory = ['ADMIN_GENERAL', 'GERENTE'].includes(user?.role || '');
+  const selectedBranchObj = branches.find((b) => b.id === activeBranchId);
+  const branchName = isAdminGeneral
+    ? selectedBranchObj?.name ||
+      (activeBranchId
+        ? `Sucursal #${activeBranchId}`
+        : 'Selecciona una sucursal')
+    : user?.branch?.name ||
+      (activeBranchId
+        ? `Sucursal #${activeBranchId}`
+        : 'Sin sucursal asignada');
+
+  useEffect(() => {
+    if (!isAdminGeneral) {
+      setSelectedBranchId(user?.branchId ?? null);
+      return;
+    }
+
+    let mounted = true;
+    (async () => {
+      try {
+        setLoadingBranches(true);
+        const list = await getBranchesForCashRegister(openExpirationPrompt);
+        if (!mounted) return;
+        setBranches(list);
+        if (list.length > 0) {
+          setSelectedBranchId((prev) => prev ?? list[0].id);
+        }
+      } catch (err: any) {
+        if (mounted) {
+          setErrorMsg(err.message || 'No se pudieron cargar las sucursales.');
+        }
+      } finally {
+        if (mounted) {
+          setLoadingBranches(false);
+        }
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [isAdminGeneral, user?.branchId, openExpirationPrompt]);
 
   const loadCashRegisterStatus = useCallback(async () => {
+    if (!activeBranchId) {
+      setCurrentRegister(null);
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
       setErrorMsg('');
-      const data = await getActiveCashRegister(branchId);
+      const data = await getActiveCashRegister(
+        activeBranchId,
+        openExpirationPrompt,
+      );
       setCurrentRegister(data);
     } catch (error: any) {
       setErrorMsg(error.message);
@@ -53,7 +122,7 @@ export function CashRegisterView() {
     } finally {
       setLoading(false);
     }
-  }, [branchId]);
+  }, [activeBranchId, openExpirationPrompt]);
 
   useFocusEffect(
     useCallback(() => {
@@ -66,6 +135,11 @@ export function CashRegisterView() {
     setSuccessMsg('');
     const amount = parseFloat(initialAmountInput);
 
+    if (!activeBranchId) {
+      setErrorMsg('Selecciona una sucursal para aperturar la caja.');
+      return;
+    }
+
     if (!initialAmountInput.trim() || isNaN(amount) || amount < 0) {
       setErrorMsg('Ingresa una cantidad inicial válida.');
       return;
@@ -73,10 +147,13 @@ export function CashRegisterView() {
 
     try {
       setActionLoading(true);
-      const newRegister = await openCashRegister({
-        branchId,
-        initialAmount: amount,
-      });
+      const newRegister = await openCashRegister(
+        {
+          initialAmount: amount,
+          ...(isAdminGeneral ? { branchId: activeBranchId } : {}),
+        },
+        openExpirationPrompt,
+      );
       setCurrentRegister(newRegister);
       setInitialAmountInput('');
       setSuccessMsg('¡La caja se ha aperturado correctamente!');
@@ -94,7 +171,7 @@ export function CashRegisterView() {
 
     try {
       setActionLoading(true);
-      await closeCashRegister(currentRegister.id);
+      await closeCashRegister(currentRegister.id, openExpirationPrompt);
       setCurrentRegister(null);
       setConfirmModalVisible(false);
       setSuccessMsg('¡La caja ha sido cerrada exitosamente!');
@@ -143,10 +220,110 @@ export function CashRegisterView() {
         </View>
       </View>
 
+      {/* Lista desplegable de sucursales EXCLUSIVA para ADMIN_GENERAL */}
+      {isAdminGeneral ? (
+        <View style={{ marginBottom: 14 }}>
+          <Text style={styles.label}>Sucursal a operar</Text>
+
+          <Pressable
+            onPress={() => setBranchesExpanded((prev) => !prev)}
+            style={{
+              paddingVertical: 12,
+              paddingHorizontal: 14,
+              borderRadius: 10,
+              borderWidth: 1.5,
+              borderColor: branchesExpanded ? colors.primary : colors.border,
+              backgroundColor: colors.surface,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <Text style={{ fontWeight: '700', color: colors.text }}>
+              {selectedBranchObj?.name ||
+                (activeBranchId
+                  ? `Sucursal #${activeBranchId}`
+                  : 'Selecciona una sucursal')}
+            </Text>
+            <Text style={{ fontWeight: '800', color: colors.primary }}>
+              {branchesExpanded ? 'Ocultar ▲' : 'Elegir ▼'}
+            </Text>
+          </Pressable>
+
+          {branchesExpanded ? (
+            loadingBranches ? (
+              <ActivityIndicator
+                size="small"
+                color={colors.accent}
+                style={{ marginVertical: 10 }}
+              />
+            ) : branches.length === 0 ? (
+              <Text style={styles.infoSubText}>
+                No hay sucursales disponibles.
+              </Text>
+            ) : (
+              <View style={{ gap: 8, marginTop: 8 }}>
+                {branches.map((branch) => {
+                  const isSelected = branch.id === activeBranchId;
+                  return (
+                    <Pressable
+                      key={branch.id}
+                      onPress={() => {
+                        setSelectedBranchId(branch.id);
+                        setBranchesExpanded(false);
+                        setErrorMsg('');
+                        setSuccessMsg('');
+                      }}
+                      style={{
+                        paddingVertical: 11,
+                        paddingHorizontal: 14,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: isSelected ? colors.primary : colors.border,
+                        backgroundColor: isSelected
+                          ? colors.primary
+                          : colors.surface,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontWeight: '700',
+                          color: isSelected ? colors.surface : colors.text,
+                        }}
+                      >
+                        {branch.name}
+                      </Text>
+                      <Text
+                        style={{
+                          fontWeight: '800',
+                          color: isSelected ? colors.surface : colors.muted,
+                        }}
+                      >
+                        {isSelected ? '✓' : ''}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )
+          ) : null}
+        </View>
+      ) : null}
+
       {/* Botón condicional: visible para GERENTE y ADMIN_GENERAL */}
       {canViewWeeklyHistory && (
         <Pressable
-          onPress={() => router.push('/cash-register/weeklyCashRegisters' as any)}
+          onPress={() =>
+            router.push({
+              pathname: '/cash-register/weeklyCashRegisters' as any,
+              params: activeBranchId
+                ? { branchId: String(activeBranchId) }
+                : undefined,
+            })
+          }
           style={({ pressed }) => [
             styles.weeklyHistoryBtn,
             pressed && styles.weeklyHistoryBtnPressed,
@@ -256,7 +433,9 @@ export function CashRegisterView() {
               </View>
             </View>
 
-            <Text style={styles.openFormTitle}>Apertura de Caja para la Sucursal</Text>
+            <Text style={styles.openFormTitle}>
+              Apertura de Caja para la Sucursal
+            </Text>
             <Text style={styles.openFormSubtitle}>
               Ingresa el fondo inicial disponible para comenzar a operar el día.
             </Text>
@@ -264,10 +443,7 @@ export function CashRegisterView() {
             <Text style={styles.label}>Cantidad Inicial (Fondo de caja)</Text>
 
             <TextInput
-              style={[
-                styles.input,
-                inputFocused && styles.inputFocused,
-              ]}
+              style={[styles.input, inputFocused && styles.inputFocused]}
               placeholder="Ej. 500.00"
               placeholderTextColor={colors.muted}
               keyboardType="numeric"
@@ -314,7 +490,8 @@ export function CashRegisterView() {
             <View style={styles.modalBody}>
               <Text style={styles.modalTitle}>Confirmar Cierre de Caja</Text>
               <Text style={styles.modalSubtitle}>
-                ¿Deseas cerrar la caja actual? Se calculará el total recaudado por órdenes entregadas.
+                ¿Deseas cerrar la caja actual? Se calculará el total recaudado por
+                órdenes entregadas.
               </Text>
 
               {currentRegister && (
@@ -342,7 +519,12 @@ export function CashRegisterView() {
                       },
                     ]}
                   >
-                    <Text style={[styles.modalRowLabel, { fontWeight: '800', color: colors.text }]}>
+                    <Text
+                      style={[
+                        styles.modalRowLabel,
+                        { fontWeight: '800', color: colors.text },
+                      ]}
+                    >
                       Total Final:
                     </Text>
                     <Text
