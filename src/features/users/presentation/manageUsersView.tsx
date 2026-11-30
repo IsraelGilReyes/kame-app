@@ -1,5 +1,5 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -24,8 +24,10 @@ import {
   createUser,
   getBranches,
   getUsers,
+  resendVerificationEmail,
   toggleUserStatus,
   updateUser,
+  verifyUserEmail,
 } from '../infrastructure/datasource/users-api.datasource';
 
 type StaffRole = Exclude<UserRole, 'ADMIN_GENERAL'>;
@@ -58,6 +60,7 @@ export function ManageUsersView() {
   const [modalVisible, setModalVisible] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editingUserId, setEditingUserId] = useState<number | null>(null);
+  const [editingOriginalEmail, setEditingOriginalEmail] = useState('');
   const [editingTargetIsAdmin, setEditingTargetIsAdmin] = useState(false);
 
   const [name, setName] = useState('');
@@ -76,6 +79,33 @@ export function ManageUsersView() {
 
   const [statusModalVisible, setStatusModalVisible] = useState(false);
   const [targetUser, setTargetUser] = useState<ManagedUser | null>(null);
+
+  // Estado para el modal obligatorio de verificación de código de 6 dígitos
+  const [verifyModalVisible, setVerifyModalVisible] = useState(false);
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState('');
+  const [verificationCode, setVerificationCode] = useState('');
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [resendingCode, setResendingCode] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [codeError, setCodeError] = useState('');
+  const [codeInfo, setCodeInfo] = useState('');
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const interval = setInterval(() => {
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [resendCooldown]);
+
+  const openVerificationModal = (targetEmail: string) => {
+    setPendingVerifyEmail(targetEmail);
+    setVerificationCode('');
+    setCodeError('');
+    setCodeInfo('');
+    setResendCooldown(30);
+    setVerifyModalVisible(true);
+  };
 
   const branchNameMap = useMemo(() => {
     const map: Record<number, string> = {};
@@ -137,6 +167,7 @@ export function ManageUsersView() {
   const handleOpenCreate = () => {
     setIsEditing(false);
     setEditingUserId(null);
+    setEditingOriginalEmail('');
     setEditingTargetIsAdmin(false);
     setName('');
     setEmail('');
@@ -158,6 +189,7 @@ export function ManageUsersView() {
   const handleOpenEdit = (item: ManagedUser) => {
     setIsEditing(true);
     setEditingUserId(item.id);
+    setEditingOriginalEmail(item.email);
     setEditingTargetIsAdmin(item.role === 'ADMIN_GENERAL');
     setName(item.name);
     setEmail(item.email);
@@ -226,7 +258,7 @@ export function ManageUsersView() {
           ? 'ADMIN_GENERAL'
           : role;
 
-        await updateUser(
+        const updated = await updateUser(
           editingUserId,
           {
             name: trimmedName,
@@ -238,11 +270,21 @@ export function ManageUsersView() {
           },
           openExpirationPrompt,
         );
+
+        setModalVisible(false);
+        await loadUsersData();
+
+        if (
+          trimmedEmail.toLowerCase() !== editingOriginalEmail.toLowerCase() &&
+          updated.emailVerified === false
+        ) {
+          openVerificationModal(updated.email);
+        }
       } else {
         const safeRole: StaffRole =
           role === 'ADMIN_GENERAL' ? 'CAJERO' : role;
 
-        await createUser(
+        const created = await createUser(
           {
             name: trimmedName,
             email: trimmedEmail,
@@ -253,14 +295,57 @@ export function ManageUsersView() {
           },
           openExpirationPrompt,
         );
-      }
 
-      setModalVisible(false);
-      await loadUsersData();
+        setModalVisible(false);
+        await loadUsersData();
+        openVerificationModal(created.email);
+      }
     } catch (error: any) {
       Alert.alert('Error', error.message || 'No se pudo guardar el usuario');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleConfirmVerificationCode = async () => {
+    const cleanCode = verificationCode.trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setCodeError('Ingresa un código válido de 6 dígitos.');
+      return;
+    }
+
+    try {
+      setVerifyingCode(true);
+      setCodeError('');
+      setCodeInfo('');
+      await verifyUserEmail(pendingVerifyEmail, cleanCode);
+      setVerifyModalVisible(false);
+      await loadUsersData();
+      Alert.alert(
+        'Correo verificado',
+        `El usuario con correo ${pendingVerifyEmail} fue registrado y verificado correctamente.`,
+      );
+    } catch (error: any) {
+      setCodeError(error.message || 'El código es inválido o ha expirado.');
+    } finally {
+      setVerifyingCode(false);
+    }
+  };
+
+  const handleResendVerificationCode = async () => {
+    if (resendCooldown > 0 || resendingCode) return;
+
+    try {
+      setResendingCode(true);
+      setCodeError('');
+      setCodeInfo('');
+      await resendVerificationEmail(pendingVerifyEmail);
+      setCodeInfo('Se envió un nuevo código de 6 dígitos.');
+      setResendCooldown(60);
+    } catch (error: any) {
+      setCodeError(error.message || 'No se pudo reenviar el código.');
+    } finally {
+      setResendingCode(false);
     }
   };
 
@@ -312,6 +397,8 @@ export function ManageUsersView() {
         ? 'Todas las sucursales'
         : 'Sin sucursal');
 
+    const isVerified = item.emailVerified !== false;
+
     return (
       <View style={[styles.card, !item.active && styles.inactiveCard]}>
         <View style={styles.cardHeader}>
@@ -334,6 +421,23 @@ export function ManageUsersView() {
             <View style={styles.roleBadge}>
               <Text style={styles.roleBadgeText}>{item.role}</Text>
             </View>
+            <View
+              style={[
+                styles.verifyBadge,
+                isVerified ? styles.verifiedBadge : styles.unverifiedBadge,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.verifyBadgeText,
+                  isVerified
+                    ? styles.verifiedBadgeText
+                    : styles.unverifiedBadgeText,
+                ]}
+              >
+                {isVerified ? 'VERIFICADO' : 'SIN VERIFICAR'}
+              </Text>
+            </View>
           </View>
           <Text style={styles.branchLabel}>{branchLabel}</Text>
         </View>
@@ -342,6 +446,15 @@ export function ManageUsersView() {
         <Text style={styles.userEmail}>{item.email}</Text>
 
         <View style={styles.actionsRow}>
+          {!isVerified && (
+            <Pressable
+              onPress={() => openVerificationModal(item.email)}
+              style={styles.verifyBtn}
+            >
+              <Text style={styles.verifyBtnText}>Verificar código</Text>
+            </Pressable>
+          )}
+
           <Pressable
             onPress={() => handleOpenEdit(item)}
             style={styles.editBtn}
@@ -609,6 +722,75 @@ export function ManageUsersView() {
         </Pressable>
       </Modal>
 
+      {/* Modal Obligatorio de Verificación de Código de 6 Dígitos */}
+      <Modal
+        visible={verifyModalVisible}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => {}}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.confirmCard}>
+            <Text style={styles.modalTitle}>Verificación obligatoria</Text>
+            <Text style={styles.confirmText}>
+              Ingresa el código de 6 dígitos enviado a{' '}
+              <Text style={styles.boldEmail}>{pendingVerifyEmail}</Text> para
+              completar la verificación:
+            </Text>
+
+            <TextInput
+              style={[
+                styles.codeInput,
+                codeError ? styles.inputError : null,
+              ]}
+              value={verificationCode}
+              onChangeText={(text) => {
+                setVerificationCode(text.replace(/[^0-9]/g, '').slice(0, 6));
+                if (codeError) setCodeError('');
+              }}
+              placeholder="000000"
+              placeholderTextColor={colors.muted}
+              keyboardType="number-pad"
+              maxLength={6}
+              textAlign="center"
+            />
+
+            {codeError ? <Text style={styles.codeErrorText}>{codeError}</Text> : null}
+            {codeInfo ? <Text style={styles.codeInfoText}>{codeInfo}</Text> : null}
+
+            <View style={styles.verifyActionsCol}>
+              <Pressable
+                disabled={verifyingCode || verificationCode.length !== 6}
+                onPress={handleConfirmVerificationCode}
+                style={[
+                  styles.saveBtn,
+                  (verifyingCode || verificationCode.length !== 6) &&
+                    styles.disabledBtn,
+                ]}
+              >
+                <Text style={styles.saveBtnText}>
+                  {verifyingCode ? 'Confirmando...' : 'Confirmar código'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                disabled={resendCooldown > 0 || resendingCode}
+                onPress={handleResendVerificationCode}
+                style={styles.resendBtn}
+              >
+                <Text style={styles.resendBtnText}>
+                  {resendingCode
+                    ? 'Reenviando código...'
+                    : resendCooldown > 0
+                      ? `Reenviar código en ${resendCooldown}s`
+                      : 'Reenviar código'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* Modal Confirmar Baja / Activación */}
       <Modal visible={statusModalVisible} animationType="fade" transparent={true}>
         <Pressable
@@ -736,11 +918,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 8,
     gap: 8,
+    flexWrap: 'wrap',
   },
   badgesRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexWrap: 'wrap',
   },
   statusBadge: {
     paddingHorizontal: 8,
@@ -774,6 +958,27 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.primary,
   },
+  verifyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  verifiedBadge: {
+    backgroundColor: '#E0F2FE',
+  },
+  unverifiedBadge: {
+    backgroundColor: '#FEF3C7',
+  },
+  verifyBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  verifiedBadgeText: {
+    color: '#0369A1',
+  },
+  unverifiedBadgeText: {
+    color: '#92400E',
+  },
   branchLabel: {
     fontSize: 12,
     fontWeight: '600',
@@ -794,6 +999,18 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     gap: 10,
     marginTop: 12,
+    flexWrap: 'wrap',
+  },
+  verifyBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#FEF3C7',
+  },
+  verifyBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#92400E',
   },
   editBtn: {
     paddingHorizontal: 14,
@@ -885,6 +1102,19 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     marginBottom: 10,
   },
+  codeInput: {
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: 8,
+    color: colors.text,
+    backgroundColor: '#FFFFFF',
+    marginBottom: 10,
+  },
   inputError: {
     borderColor: colors.danger,
   },
@@ -893,6 +1123,38 @@ const styles = StyleSheet.create({
     color: colors.danger,
     marginTop: -6,
     marginBottom: 10,
+  },
+  codeErrorText: {
+    fontSize: 12,
+    color: colors.danger,
+    textAlign: 'center',
+    marginBottom: 10,
+  },
+  codeInfoText: {
+    fontSize: 12,
+    color: '#166534',
+    textAlign: 'center',
+    marginBottom: 10,
+  },
+  boldEmail: {
+    fontWeight: '800',
+    color: colors.primary,
+  },
+  verifyActionsCol: {
+    gap: 8,
+    marginTop: 4,
+  },
+  resendBtn: {
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  resendBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  disabledBtn: {
+    opacity: 0.5,
   },
   rolesWrap: {
     flexDirection: 'row',
@@ -967,7 +1229,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.text,
     lineHeight: 20,
-    marginBottom: 16,
+    marginBottom: 14,
   },
   modalFooter: {
     flexDirection: 'row',
@@ -980,6 +1242,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 10,
     backgroundColor: '#F1F5F9',
+    alignItems: 'center',
   },
   cancelBtnText: {
     fontSize: 13,
@@ -988,19 +1251,21 @@ const styles = StyleSheet.create({
   },
   saveBtn: {
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderRadius: 10,
     backgroundColor: colors.primary,
-  },
-  dangerConfirmBtn: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 10,
-    backgroundColor: colors.danger,
+    alignItems: 'center',
   },
   saveBtnText: {
     fontSize: 13,
     fontWeight: '800',
-    color: '#FFFFFF',
+    color: colors.surface,
+  },
+  dangerConfirmBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: colors.danger,
+    alignItems: 'center',
   },
 });

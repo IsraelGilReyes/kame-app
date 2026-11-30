@@ -16,6 +16,7 @@ export interface ManagedUser {
   email: string;
   role: UserRole;
   active: boolean;
+  emailVerified?: boolean;
   branchId: number | null;
   branch?: UserBranchInfo | null;
   createdAt?: string;

@@ -174,3 +174,37 @@ export const toggleUserStatus = async (
     );
   }
 };
+
+export const verifyUserEmail = async (
+  email: string,
+  code: string,
+): Promise<{ message: string }> => {
+  try {
+    const response = await axios.post<{ message: string }>(
+      apiUrl('/auth/verify-email'),
+      {
+        email: email.trim().toLowerCase(),
+        code: code.trim(),
+      },
+    );
+    return response.data;
+  } catch (error: any) {
+    return handleUsersError(error, 'El código es inválido o ha expirado.');
+  }
+};
+
+export const resendVerificationEmail = async (
+  email: string,
+): Promise<{ message: string }> => {
+  try {
+    const response = await axios.post<{ message: string }>(
+      apiUrl('/auth/resend-verification'),
+      {
+        email: email.trim().toLowerCase(),
+      },
+    );
+    return response.data;
+  } catch (error: any) {
+    return handleUsersError(error, 'No se pudo reenviar el código.');
+  }
+};
